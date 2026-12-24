@@ -24,6 +24,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\backseat.exe
 ```
 
+If you used the Windows setup above, you can double-click **Start Backseat.cmd** from this checkout on later runs.
+
 **macOS** · Use a Tk-enabled Python distribution. Install FFmpeg and PortAudio first, for example with `brew install ffmpeg portaudio`. macOS desktop behavior still needs an on-device pass.
 
 ```sh
@@ -57,7 +59,7 @@ The Codex integration is an experimental user-invoked CLI workflow. Sign-in rema
 | Source | What is sampled |
 | --- | --- |
 | Media | A local file analyzed at one-second intervals using FFmpeg. Selected JPEGs and audio measurements are retained. |
-| Window | Windows only. Bring the authorized test window to the foreground during the four-second countdown. Focus or title changes stop capture. There is no isolated browser-tab picker. |
+| Window | Windows only. Bring the authorized test window to the foreground during the four-second countdown. Focus or title changes stop capture. On x64 Windows, supported browser windows use Windows Graphics Capture. Protected surfaces may be blank. There is no isolated browser-tab picker. |
 | Display | An explicitly selected monitor. Everything visible on it can be captured. Use a dedicated, clean display. |
 | Audio | An explicitly selected OS input, alone or alongside live visuals. Audio starts off. Windows system output requires the optional `loopback` extra on Python 3.12 and a supported device. |
 

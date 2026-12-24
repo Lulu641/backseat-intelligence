@@ -9,6 +9,51 @@ from PIL import ImageGrab
 from . import perception as px
 
 
+def browser_frame(handle):
+    """Read one compositor frame from the selected HWND. Never grab the desktop."""
+    import threading
+    from PIL import Image
+
+    try:
+        from windows_capture import WindowsCapture
+    except ImportError as exc:
+        raise px.CaptureError(
+            "Browser capture requires windows-capture on 64-bit Windows."
+        ) from exc
+    capture = WindowsCapture(window_hwnd=handle, cursor_capture=False)
+    ready = threading.Event()
+    images = []
+
+    @capture.event
+    def on_frame_arrived(frame, control):
+        try:
+            images.append(
+                Image.frombytes(
+                    "RGB",
+                    (frame.width, frame.height),
+                    frame.frame_buffer.tobytes(),
+                    "raw",
+                    "BGRX",
+                )
+            )
+        finally:
+            control.stop()
+            ready.set()
+
+    @capture.event
+    def on_closed():
+        ready.set()
+
+    worker = capture.start_free_threaded()
+    if ready.wait(3):
+        worker.wait()
+    else:
+        worker.stop()
+    if not images:
+        raise px.CaptureError("Windows could not supply a browser frame.")
+    return images[0]
+
+
 class WindowCapture:
     """Lock to the foreground Windows handle after the visible countdown."""
 
@@ -40,7 +85,19 @@ class WindowCapture:
         self.check()
         if not self.sampler.due(time.monotonic()):
             return None
-        image = ImageGrab.grab(window=self.handle)
+        browser = self.info["application"].casefold() in {
+            "chrome.exe",
+            "msedge.exe",
+            "brave.exe",
+            "firefox.exe",
+            "opera.exe",
+            "vivaldi.exe",
+        }
+        image = (
+            browser_frame(self.handle)
+            if browser
+            else ImageGrab.grab(window=self.handle)
+        )
         self.check()
         use, score, reason = self.sampler.consider(image, time.monotonic())
         if use:

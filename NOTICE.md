@@ -10,6 +10,7 @@ The project depends on independently distributed software. Check the versions in
 | Pillow | [MIT-CMU](https://github.com/python-pillow/Pillow/blob/main/LICENSE) |
 | MSS | [MIT](https://github.com/BoboTiG/python-mss) |
 | python-sounddevice and PortAudio | [MIT](https://github.com/spatialaudio/python-sounddevice) and [PortAudio license](https://www.portaudio.com/license.html) |
+| Windows Capture and OpenCV | [MIT](https://github.com/NiiightmareXD/windows-capture) and [Apache 2.0 with third-party components](https://github.com/opencv/opencv-python) |
 | MCP Python SDK | [MIT](https://github.com/modelcontextprotocol/python-sdk) |
 | PyObjC on macOS | [MIT](https://github.com/ronaldoussoren/pyobjc) |
 | Optional SoundCard and NumPy | [MIT](https://github.com/bastibe/SoundCard) and [BSD](https://numpy.org/doc/stable/license.html) |
