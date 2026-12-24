@@ -6,7 +6,7 @@
 
 Backseat keeps a searchable record of what you choose to show it. Open a clip, inspect a scene change, and ask what happened. Come back tomorrow to find the same frame, the interpretation it prompted and the evidence for a revised theory.
 
-Created by **Lucas Mowers** · [Development preview](docs/verification.md) · [Architecture](docs/architecture.md) · [Research](docs/research.md) · [Roadmap](docs/roadmap.md)
+ [Development preview](docs/verification.md) · [Architecture](docs/architecture.md) · [Research](docs/research.md) · [Roadmap](docs/roadmap.md)
 
 ![The Windows companion interpreting a synthetic shape study](docs/companion.png)
 
