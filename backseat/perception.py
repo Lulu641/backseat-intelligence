@@ -269,7 +269,7 @@ class ScreenCapture:
         # Drop a frame if the focus changed during capture or a second check
         # now identifies sensitive UI. No image is persisted in that case.
         if before != foreground_info() or blocked_reason(self.excluded):
-            return None
+            raise CaptureError("Foreground changed. Capture stopped.")
         accepted, change, reason = self.sampler.consider(image, now)
         if not accepted:
             return None
@@ -278,7 +278,7 @@ class ScreenCapture:
                         f"Visual sample ({reason.replace('_', ' ')}); no semantic recognition performed.",
                         {"change_score": round(change, 6), "selection_reason": reason,
                          "width": image.width, "height": image.height,
-                         "analysis": "pixel-difference heuristic"}, image_path=path)
+                         "analysis": "pixel-difference heuristic"}, application=before["application"], image_path=path)
 
     def close(self):
         self._closed = True
@@ -328,7 +328,7 @@ class MediaCapture:
 
     def observations(self) -> Iterator[dict]:
         try:
-            metadata = json.loads(_run([self.ffprobe, "-v", "error", "-show_streams",
+            metadata = json.loads(_run([self.ffprobe, "-v", "error", "-protocol_whitelist","file,pipe","-show_streams",
                                         "-show_format", "-of", "json", str(self.path)]))
             duration = float(metadata["format"]["duration"])
         except (ValueError, KeyError, TypeError) as exc:
@@ -346,7 +346,7 @@ class MediaCapture:
         while not self._closed and position < duration - 1e-6:
             if video:
                 data = _run([self.ffmpeg, "-v", "error", "-ss", str(position),
-                             "-i", str(self.path), "-map", "0:V:0", "-frames:v", "1",
+                             "-protocol_whitelist","file,pipe","-i",str(self.path), "-map", "0:V:0", "-frames:v", "1",
                              "-vf", "scale=1280:720:force_original_aspect_ratio=decrease",
                              "-f", "image2pipe", "-vcodec", "png", "-"])
                 if data:
@@ -365,7 +365,7 @@ class MediaCapture:
             if audio and not self._closed:
                 segment = min(self.sampler.min_interval, duration - position)
                 pcm = _run([self.ffmpeg, "-v", "error", "-ss", str(position),
-                            "-i", str(self.path), "-t", str(segment), "-map", "0:a:0",
+                            "-protocol_whitelist","file,pipe","-i",str(self.path), "-t", str(segment), "-map", "0:a:0",
                             "-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
                 evidence = _audio_evidence(pcm, 16000)
                 evidence.update({"offset_seconds": round(position, 6),
@@ -397,7 +397,7 @@ class AudioCapture:
         self.transcriber = transcriber
         self._closed = False
 
-    def sample(self, seconds=1.0):
+    def sample(self, seconds=1.0, *, include_pcm=False):
         if self._closed:
             return None
         if not 0 < seconds <= 30:
@@ -418,7 +418,7 @@ class AudioCapture:
             pcm = samples.tobytes()
         evidence = _audio_evidence(pcm, self.sample_rate)
         evidence["overflow"] = bool(overflow)
-        extra = {}
+        extra = {"_pcm": pcm} if include_pcm else {}
         if self.transcriber:
             extra["transcript"] = self.transcriber.transcribe(pcm, self.sample_rate)
             evidence["transcription"] = "local whisper.cpp"
