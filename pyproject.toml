@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "backseat-intelligence"
+version = "0.1.0.dev1"
+description = "An intelligence that experiences alongside you."
+authors = [{name="Lucas Mowers"}]
+requires-python = ">=3.11"
+license = "MIT"
+readme = "README.md"
+dependencies = ["Pillow>=12.1", "mss>=10", "sounddevice>=0.5", "mcp>=1.12,<2", "pyobjc-framework-Cocoa; sys_platform=='darwin'", "pyobjc-framework-Quartz; sys_platform=='darwin'"]
+
+[project.optional-dependencies]
+loopback = ["soundcard>=0.4.4", "numpy<2"]
+test = ["pytest>=8"]
+
+[project.gui-scripts]
+backseat = "backseat.app:main"
+[project.scripts]
+backseat-mcp = "backseat.agent:main"
+[tool.setuptools]
+packages = ["backseat"]
+[tool.setuptools.package-data]
+backseat = ["logo.png"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
