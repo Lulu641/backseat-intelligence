@@ -157,7 +157,7 @@ def _save_image(image, directory: Path) -> str:
     target = directory / f"{uuid.uuid4().hex}.jpg"
     image = image.convert("RGB")
     image.thumbnail((1280, 720))
-    image.save(target, format="JPEG", quality=78, optimize=True)
+    image.save(target, format="JPEG", quality=85, optimize=False)
     if os.name != "nt":
         target.chmod(0o600)
     return str(target.resolve())

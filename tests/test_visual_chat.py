@@ -41,7 +41,7 @@ def test_followup_uses_pixels_after_reply(tmp_path, monkeypatch):
 
     monkeypatch.setattr("backseat.session.provider", lambda _: Stub())
     for enabled, key, ids in [
-        (True, None, [4, 5, 6, 7, 8, 9]),
+        (True, None, list(range(1, 10))),
         (True, 3, [1, 2, 3]),
         (False, None, []),
     ]:
@@ -73,7 +73,7 @@ def test_handoff_scope_and_no_content_in_link(tmp_path):
         data = json.loads((d / "conversation.json").read_text())
         assert len(data["turns"]) == 1
         assert data["turns"][0]["user"] == "sample question"
-        assert len(list(d.glob("*.jpg"))) == (6 if flag else 0)
+        assert len(list(d.glob("*.jpg"))) == (9 if flag else 0)
         url = urlparse(draft_url(d))
         assert url.scheme == "codex" and url.netloc == "threads" and url.path == "/new"
         params = parse_qs(url.query)

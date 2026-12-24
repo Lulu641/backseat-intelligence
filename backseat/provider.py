@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import uuid
 import os
 import re
 import shutil
@@ -158,6 +159,7 @@ def build_prompt(
         "ordered_images": [
             {
                 "id": r["id"],
+                "episode": r.get("_episode"),
                 "time": r["timestamp"],
                 "seconds": (r.get("evidence") or [{}])[0].get("offset_seconds"),
             }
@@ -252,7 +254,7 @@ def _samples(record, enabled):
     if not enabled:
         return []
     rows = record.get("_frames") or [record]
-    return [path for item in rows[:6] if (path := _image_path(item, True))]
+    return [path for item in rows if (path := _image_path(item, True))]
 
 
 class CodexProvider:
@@ -325,6 +327,19 @@ class CodexProvider:
     def react(
         self, observation: dict, context: list[dict], first_view: bool = True
     ) -> str:
+        return self._run_turn(
+            observation, build_prompt(observation, context, first_view)
+        )
+
+    def share_turn(self, folder, prompt, images, thread_id=None):
+        if not self.allow_hosted or (images and not self.allow_image):
+            raise ProviderError("Explicit Codex and image permission required.")
+        data = (
+            {"_frames": images, "image_path": images[0]["image_path"]} if images else {}
+        )
+        return self._run_turn(data, _redact(prompt), folder, thread_id)
+
+    def _run_turn(self, observation, prompt, folder=None, thread_id=None):
         state = self.status()
         if not state["available"]:
             raise ProviderError(state["detail"])
@@ -363,6 +378,10 @@ class CodexProvider:
                 self.model,
                 "--json",
             ]
+            if folder is not None:
+                command.remove("--ephemeral")
+                if thread_id:
+                    command += ["resume", str(uuid.UUID(thread_id))]
             if sample:
                 for index, image in enumerate(_samples(observation, self.allow_image)):
                     safe_image = Path(cwd) / f"frame-{index}{image.suffix.lower()}"
@@ -373,12 +392,12 @@ class CodexProvider:
                 run = subprocess.run(
                     command,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    cwd=cwd,
+                    cwd=folder or cwd,
                     env=_child_env(),
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    input=build_prompt(observation, context, first_view),
+                    input=prompt,
                     capture_output=True,
                     timeout=self.timeout,
                     check=False,
@@ -393,6 +412,7 @@ class CodexProvider:
                 "Codex failed; check the CLI account, model access, and allowance."
             )
         final, completed = "", False
+        actual = thread_id
         for line in run.stdout.splitlines():
             try:
                 event = json.loads(line)
@@ -400,6 +420,10 @@ class CodexProvider:
                 continue
             if event.get("type") in ("error", "turn.failed", "turn.interrupted"):
                 raise ProviderError("Codex reported an unsuccessful turn.")
+            if event.get("type") == "thread.started" and folder is not None:
+                actual = str(uuid.UUID(event["thread_id"]))
+                if thread_id and actual != thread_id:
+                    raise ProviderError("Unexpected Codex thread.")
             if event.get("type") == "item.completed":
                 item = event.get("item") or {}
                 if item.get("type") == "agent_message":
@@ -409,6 +433,10 @@ class CodexProvider:
         if not (completed and final.strip()):
             raise ProviderError("Codex did not return a complete reaction.")
         self._verified = True
+        if folder is not None:
+            if not actual:
+                raise ProviderError("Missing Codex thread ID.")
+            return actual, final.strip()
         return final.strip()
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager, nullcontext
 import math
 import sqlite3
 import threading
@@ -88,6 +89,15 @@ class MemoryStore:
         result["evidence_ids"] = [item[0] for item in ids]
         return {**payload, **result}
 
+    @contextmanager
+    def write_batch(self):
+        with self._lock, self._db:
+            self._batching = True
+            try:
+                yield
+            finally:
+                self._batching = False
+
     def _insert(
         self, memory: dict[str, Any], *, evidence_ids: Iterable[int] = ()
     ) -> int:
@@ -122,7 +132,10 @@ class MemoryStore:
             "id",
         }
         payload = {key: value for key, value in memory.items() if key not in columns}
-        with self._lock, self._db:
+        with (
+            self._lock,
+            nullcontext() if getattr(self, "_batching", False) else self._db,
+        ):
             for item in ids:
                 if (
                     self._db.execute(
@@ -271,7 +284,36 @@ class MemoryStore:
             ).fetchone()
             return self._row(row) if row is not None else None
 
-    def visual_rows(self, session, through=None, limit=6):
+    def sessions(self, series=None):
+        where = "kind='observation'"
+        params = ()
+        if series:
+            where += " AND json_extract(payload,'$.series')=?"
+            params = (series,)
+        with self._lock:
+            return [
+                dict(r)
+                for r in self._db.execute(
+                    "SELECT session_id,min(id) AS first_id,min(timestamp) AS started, min(source) AS source, "
+                    "max(json_extract(payload,'$.series')) AS series FROM memories WHERE "
+                    + where
+                    + " GROUP BY session_id ORDER BY first_id",
+                    params,
+                )
+            ]
+
+    def visual_ids(self, session, through=None):
+        with self._lock:
+            return [
+                r[0]
+                for r in self._db.execute(
+                    "SELECT id FROM memories WHERE session_id=? AND id<=? AND kind='observation' "
+                    "AND json_extract(payload,'$.modality')='visual' ORDER BY id",
+                    (session, through or 2**63 - 1),
+                )
+            ]
+
+    def visual_rows(self, session, through=None, limit=-1):
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM memories WHERE session_id=? AND id<=? AND kind='observation' "

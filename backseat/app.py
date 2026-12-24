@@ -14,7 +14,10 @@ from PIL import Image, ImageTk
 from .core import Archive, data_dir, provider
 from .perception import WhisperCppTranscriber, list_audio_devices, list_monitors
 from .session import Session
-from .handoff import export_session, open_draft
+from .viewer import Viewer
+from .sequence import request_count
+import shutil
+from .handoff import export_session, open_draft, open_thread, share_snapshot
 
 WHITE = "#ffffff"
 BG = "#f3f6fc"
@@ -73,6 +76,12 @@ class Desktop:
         self.archive = Archive(data_dir())
         self.db = self.archive.store
         self.s = Session(self.archive)
+        self.mode = tk.StringVar(value="Episode")
+        self.series = tk.StringVar()
+        self.every = tk.BooleanVar(value=True)
+        self.range_ids = []
+        self.photos = []
+        self.latest_folder = None
         self.file = ""
         self.last = -100
         self.pending = None
@@ -209,7 +218,7 @@ class Desktop:
         composer.pack(side="bottom", fill="x", pady=(0, 0))
         label(
             composer,
-            "Ask about recent frames or start with a frame ID, e.g. #125",
+            "Ask about the sequence or type 'show frame 371'",
             10,
             INK,
             True,
@@ -241,11 +250,21 @@ class Desktop:
             "<<ComboboxSelected>>", self.select
         )
         button(row, "Choose file", self.choose).pack(side="left")
-        self.filename = label(row, "No file selected", 10, MUTED)
+        self.filename = label(row, "No file selected", 10, MUTED, width=16)
         self.filename.pack(side="left", padx=10)
         button(row, "Model settings", lambda: self.show("Settings")).pack(side="right")
         row = frame(top)
         row.pack(fill="x", pady=(10, 0))
+        label(row, "Series", 10, INK, True).pack(side="left", padx=(0, 6))
+        self.series_box = ttk.Combobox(
+            row, textvariable=self.series, width=16, postcommand=self.series_list
+        )
+        self.series_box.pack(side="left", padx=(0, 6))
+        tk.Checkbutton(row, text="Every frame", variable=self.every, bg=WHITE).pack(
+            side="left"
+        )
+        button(row, "View frames", self.viewer).pack(side="right")
+        row = frame(top)
         self.device_row = row
         row.pack_forget()
         self.monbox = self.combo(row, self.display, [], 19)
@@ -263,7 +282,17 @@ class Desktop:
         chat.pack(fill="both", expand=True, pady=(14, 0))
         header = frame(chat)
         header.pack(fill="x")
+        self.zipbutton = button(header, "ZIP folder", self.reveal)
         button(header, "Open in Codex", self.handoff).pack(side="right")
+        button(header, "Review", self.recap).pack(side="right", padx=5)
+        mode = ttk.Combobox(
+            header,
+            textvariable=self.mode,
+            values=["Episode", "Series", "Range", "Latest"],
+            state="readonly",
+            width=9,
+        )
+        mode.pack(side="right", padx=5)
         label(header, "Conversation", 13, INK, True).pack(side="left")
         scrollbar = ttk.Scrollbar(chat)
         scrollbar.pack(side="right", fill="y")
@@ -473,7 +502,7 @@ class Desktop:
             ),
             (
                 "images",
-                "Attach frames to model requests (up to 6 for questions, 1 for reactions)",
+                "Attach the selected sequence to questions and one frame to reactions",
             ),
             ("auto", "Request occasional automatic reactions during observation"),
             ("history", "Include other sessions when asking questions"),
@@ -552,6 +581,13 @@ class Desktop:
             return self.msg.set("Choose a file first.")
         if source == "Display" and self.display.get() not in self.monitors:
             return self.msg.set("Select a display first.")
+        self.range_ids = []
+        if self.mode.get() == "Range":
+            self.mode.set("Episode")
+        opts.update(
+            every=self.every.get() and source in ("Media", "Window"),
+            series=self.series.get().strip()[:100],
+        )
         audio = None if source == "Media" else self.devices.get(self.audio.get())
         if source == "Audio" and audio is None:
             return self.msg.set("Select an input first.")
@@ -580,6 +616,8 @@ class Desktop:
             + ("Embedded track" if source == "Media" else self.audio.get())
         )
         notice += "\n\nSave selected frames, measurements and optional transcripts locally. Use only authorized content. Stop before sensitive activity. Private windows and secrets may be missed."
+        if opts["every"]:
+            notice += "\n\nEvery frame can use several GB per episode. Local video decodes every frame. Windows delivers a best-effort stream. Stop to finish."
         if opts["auto"] and opts["mode"] != "Off":
             if opts["mode"] == "Codex" and not opts["consent"]:
                 return self.msg.set(
@@ -784,30 +822,98 @@ class Desktop:
         self.archive.delete(None if all_rows else row["id"])
         self.chat.config(state="normal")
         self.chat.delete("1.0", "end")
+        self.photos.clear()
+        self.range_ids = []
         self.chat.config(state="disabled")
         self.theories.delete(*self.theories.get_children())
         self.s.session = ""
         self.refresh()
         self.msg.set("Deleted local entries and their saved frames.")
 
+    def series_list(self):
+        self.series_box["values"] = sorted(
+            {s["series"] for s in self.db.sessions() if s["series"]}
+        )
+
+    def viewer(self):
+        if not self.db.sessions():
+            return self.msg.set("Observe a video first.")
+        Viewer(self)
+
+    def selection(self, key=None):
+        session = self.db.get(key)["session_id"] if key else self.s.session
+        if not key and self.mode.get() == "Series":
+            title = self.series.get().strip()
+            if not title:
+                raise ValueError("Choose a series name first.")
+            sessions = self.db.sessions(title)
+            if not sessions:
+                raise ValueError("No saved episodes under this name.")
+            return [
+                (r["session_id"], self.db.visual_ids(r["session_id"])) for r in sessions
+            ]
+        if not session:
+            raise ValueError("Choose an episode in View frames.")
+        if not key and self.mode.get() == "Range":
+            if not self.range_ids:
+                raise ValueError("Mark a range in View frames first.")
+            return [(session, self.range_ids)]
+        ids = self.db.visual_ids(session, key)
+        if not key and self.mode.get() == "Latest":
+            ids = ids[-10:]
+        return [(session, ids)]
+
+    def recap(self):
+        if not self.ready():
+            return
+        if not self.settings["images"].get():
+            return self.msg.set("Enable Attach frames in Settings for a visual review.")
+        self.request(
+            "Give a thorough chronological recap of the selected sequence. Cover major events, brief actions, participants, setting changes, cause and effect where visible, unresolved questions and frame or time references. Separate episodes. Do not invent unseen dialogue."
+        )
+
     def request(self, question="", key=None, auto=False):
         options = self.config()
+        if self.s.busy:
+            return self.msg.set("A review is already running.")
         if options["mode"] == "Off":
             return self.msg.set("Select a model in Settings.")
-        if options["mode"] == "Codex":
-            if not options["consent"]:
-                return self.msg.set("Hosted processing is off in Settings.")
-            if not auto and not messagebox.askokcancel(
-                "Send to OpenAI?",
-                "Share text from "
-                + (
-                    "matching sessions"
-                    if options["history"] and not key
-                    else "one session"
-                )
-                + (" and up to 6 frames from that session" if options["images"] else "")
-                + (f" through frame #{key}" if key and question else "")
-                + " with Codex?",
+        if options["mode"] == "Codex" and not options["consent"]:
+            return self.msg.set("Hosted processing is off in Settings.")
+        count = 0
+        if question and options["images"]:
+            try:
+                selection = self.selection(key)
+            except ValueError as exc:
+                return self.msg.set(str(exc))
+            count = sum(len(keys) for _, keys in selection)
+            if not count:
+                return self.msg.set("No frames found in the selection.")
+            options["selection"] = selection
+            if not key and self.mode.get() == "Series":
+                self.s.session = selection[-1][0]
+                options["history"] = False
+        if not auto and (options["mode"] == "Codex" or count > 10):
+            info = (
+                f"{count:,} frames in {request_count(count):,} model request(s)"
+                if count
+                else "One frame if available"
+                if options["images"]
+                else "Text only"
+            )
+            if count > 10:
+                info += ". Long sequences use reduced-size grids and may take substantial time and subscription usage."
+            scope = (
+                "matching sessions"
+                if options["history"] and not key
+                else "the selected session"
+            )
+            if not messagebox.askokcancel(
+                "Review with " + options["mode"] + "?",
+                info
+                + "\nIncludes your question and text from "
+                + scope
+                + ". Stop cancels remaining batches.",
             ):
                 return
         try:
@@ -819,7 +925,8 @@ class Desktop:
             )
             if question:
                 self.say("You", question)
-                self.ask.delete(0, "end")
+                if self.ask.get().strip() == question:
+                    self.ask.delete(0, "end")
             self.msg.set("Waiting for " + options["model"] + "…")
         except ValueError as e:
             self.msg.set(str(e))
@@ -827,42 +934,166 @@ class Desktop:
     def handoff(self):
         if not self.ready():
             return
-        if not self.s.session:
-            self.msg.set("Select a previous session with Timeline → React first.")
-            return
+        try:
+            selection = self.selection()
+        except ValueError as exc:
+            return self.msg.set(str(exc))
+        count = sum(len(keys) for _, keys in selection)
         include = False
-        if self.settings["images"].get():
-            answer = messagebox.askyesnocancel(
-                "Include recent frames?",
-                "Include up to six recent frames from the current session? Choose No for text only.",
+        if count:
+            choice = messagebox.askyesnocancel(
+                "Include frames?",
+                f"Include all {count:,} selected images? No exports only conversation text.",
             )
-            if answer is None:
+            if choice is None:
                 return
-            include = answer
+            include = choice
         if not messagebox.askokcancel(
-            "Open in Codex?",
-            "Save the current session’s latest 1,000 replies and available questions"
-            + (" plus selected images" if include else "")
-            + " in a separate local folder and open a Codex draft? Review before sending. "
-            "Sending shares this context with Codex. The copy remains after archive deletion.",
+            "Create Codex handoff?",
+            f"Save up to 1,000 episodic entries per session ({len(selection)} sessions), including questions, "
+            f"and {count if include else 0:,} images in a local folder and ZIP? They survive Erase all. "
+            "Review before sending in Codex. Your local path appears in the draft.",
         ):
             return
-        try:
-            folder = export_session(self.archive, self.s.session, include)
-        except (ValueError, OSError) as exc:
-            self.msg.set(str(exc))
-            return
-        try:
-            open_draft(folder)
-            self.msg.set(
-                "Draft requested. Review it in Codex. Copy saved in " + str(folder)
+        options = self.config()
+        direct = False
+        if (
+            options["mode"] == "Codex"
+            and options["consent"]
+            and (options["images"] or not include)
+        ):
+            batches = max(1, (count + 159) // 160) if include else 1
+            direct = messagebox.askyesnocancel(
+                "Send directly to Codex?",
+                f"Yes sends the selected transcript and {count if include else 0:,} images to OpenAI in a new saved thread. "
+                f"At least {batches} request(s). Long sequences use smaller image grids. Subscription limits apply. "
+                "No creates a local ZIP and draft only. Stop cancels remaining requests.",
             )
-        except Exception:
-            self.msg.set("Open this folder in Codex manually: " + str(folder))
+            if direct is None:
+                return
+        else:
+            self.say(
+                "Backseat",
+                "Draft only. Enable Codex sharing and Attach frames in Settings to transfer images directly.",
+            )
+        generation = self.s.generation
+        self.msg.set("Preparing local folder and ZIP...")
+        self.s.busy = True
+
+        def work():
+            try:
+                folder = export_session(
+                    self.archive, selection[-1][0], include, selection
+                )
+                if generation != self.s.generation:
+                    return
+                if direct:
+                    self.s.events.put(("folder", folder))
+
+                    def update(i, total, tid):
+                        self.s.turns += 1
+                        self.s.events.put(
+                            ("notice", f"Sending to Codex · part {i} of {total}")
+                        )
+
+                    result = share_snapshot(
+                        folder,
+                        provider(options),
+                        lambda: generation == self.s.generation,
+                        update,
+                    )
+                    if generation == self.s.generation:
+                        self.s.events.put(("shared", result))
+                else:
+                    self.s.events.put(("handoff", folder))
+            except RuntimeError as exc:
+                self.s.events.put(
+                    ("notice", str(exc) + " Attach Backseat.zip from ZIP folder.")
+                )
+            except (ValueError, OSError) as exc:
+                self.s.events.put(("notice", str(exc)))
+            finally:
+                self.s.events.put(("idle", None))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def reveal(self):
+        if self.latest_folder:
+            if os.name == "nt":
+                os.startfile(str(self.latest_folder))
+            else:
+                import subprocess
+
+                subprocess.Popen(["open", str(self.latest_folder)])
+
+    def photo(self, key):
+        record = self.db.get(key)
+        path = self.archive.frame(record or {})
+        if not path:
+            return self.msg.set(f"Frame #{key} is unavailable or is not a saved image.")
+
+        def enlarge(event=None):
+            if not self.archive.frame(record):
+                return
+            w = tk.Toplevel(self.root)
+            w.title(f"Frame #{key}")
+
+            def save():
+                target = filedialog.asksaveasfilename(
+                    parent=w,
+                    defaultextension=".jpg",
+                    initialfile=f"frame-{key}.jpg",
+                    filetypes=[("JPEG", "*.jpg")],
+                )
+                if target and self.archive.frame(record):
+                    if self.archive.frames in Path(target).resolve().parents:
+                        return messagebox.showerror(
+                            "Choose another folder", "Save outside Backseat evidence."
+                        )
+                    shutil.copyfile(path, target)
+
+            button(w, "Save JPEG", save, True).pack(side="bottom", pady=8)
+            with Image.open(path) as im:
+                im.thumbnail(
+                    (
+                        int(w.winfo_screenwidth() * 0.88),
+                        int(w.winfo_screenheight() * 0.78),
+                    )
+                )
+                w.photo = ImageTk.PhotoImage(im)
+            tk.Label(w, image=w.photo).pack()
+
+        with Image.open(path) as im:
+            im.thumbnail((440, 165))
+            pic = ImageTk.PhotoImage(im)
+        self.photos.append(pic)
+        self.chat.config(state="normal")
+        self.chat.insert(
+            "end", f"Frame #{key}   ·   Click to enlarge or save\n", "title"
+        )
+        self.chat.image_create("end", image=pic)
+        self.chat.insert("end", "\n")
+        tag = f"photo{len(self.photos)}"
+        self.chat.tag_add(tag, "end-3l", "end-1c")
+        self.chat.tag_bind(tag, "<Button-1>", enlarge)
+        self.chat.see("end")
+        self.chat.config(state="disabled")
+        self.msg.set(f"Frame #{key} loaded from your local archive.")
 
     def send(self):
         q = self.ask.get().strip()
         if q:
+            photo = re.search(r"(?i)\bframe\s*#?\s*(\d{1,18})\b", q)
+            if photo and (
+                re.search(
+                    r"(?i)\b(show|display|send|open|photo|picture|image|screenshot|see)\b",
+                    q,
+                )
+                or photo.group() == q
+            ):
+                self.say("You", q)
+                self.ask.delete(0, "end")
+                return self.photo(int(photo.group(1)))
             target = re.match(r"^#([0-9]{1,18})\s+(.+)$", q)
             if target:
                 key = int(target.group(1))
@@ -874,7 +1105,11 @@ class Desktop:
                 if not self.s.running:
                     self.s.session = record["session_id"]
                 return self.request(q, key=key)
-            if not self.s.session and not self.settings["history"].get():
+            if (
+                not self.s.session
+                and self.mode.get() != "Series"
+                and not self.settings["history"].get()
+            ):
                 return self.msg.set(
                     "Select a timeline experience and click React, or enable history in Settings."
                 )
@@ -899,9 +1134,19 @@ class Desktop:
             k = self.archive.record(row, s.session)
             s.count += 1
             if row["kind"] == "visual" or s.count == 1 or row.get("transcript"):
-                self.say("Evidence #" + str(k), row.get("transcript") or row["summary"])
+                if (
+                    not s.config.get("every")
+                    or s.count == 1
+                    or s.count % 240 == 0
+                    or row.get("transcript")
+                ):
+                    self.say(
+                        "Evidence #" + str(k), row.get("transcript") or row["summary"]
+                    )
                 self.pending = k
-            if self.page == "Timeline":
+            if self.page == "Timeline" and (
+                not s.config.get("every") or s.count % 60 == 0
+            ):
                 self.refresh()
         elif kind == "end":
             s.running = False
@@ -923,6 +1168,36 @@ class Desktop:
                 ):
                     self.request(key=self.pending, auto=True)
             self.pending = None
+        elif kind == "folder":
+            self.latest_folder = data
+            self.zipbutton.pack(side="right", padx=2)
+        elif kind == "shared":
+            tid, text = data
+            self.say("Codex", text)
+            try:
+                open_thread(tid)
+                self.msg.set(
+                    "Saved thread requested in Codex. ZIP folder contains a backup."
+                )
+            except OSError:
+                self.msg.set("Codex thread saved. Open codex://threads/" + tid)
+        elif kind == "handoff":
+            self.latest_folder = data
+            self.zipbutton.pack(side="right", padx=2)
+            try:
+                open_draft(data)
+                self.msg.set(
+                    "Codex draft opened. If files are unavailable, click ZIP folder and attach Backseat.zip."
+                )
+            except Exception:
+                self.msg.set("Click ZIP folder and attach Backseat.zip in Codex.")
+        elif kind == "chapter":
+            gen, session, group, text, model = data
+            if gen == s.generation:
+                self.db.add_reflection(
+                    text, group, session_id=session, source=model, question=s.question
+                )
+                self.say(f"Review #{group[0]} to #{group[-1]}", text)
         elif kind == "idle":
             s.busy = False
         elif kind == "notice":
@@ -940,6 +1215,11 @@ class Desktop:
                 if s.frame_ids
                 else "Text only"
             )
+            if len(s.frame_ids) > 10:
+                proof = f"{len(s.frame_ids):,} frames reviewed"
+            text = re.sub(
+                r"!\[[^]]*\]\([^)]+\)", "[Use Show frame ID to view locally]", text
+            )
             self.say(model + " · " + proof, text)
             self.msg.set("Reaction saved with evidence links.")
             if self.page in ("Memory", "Timeline"):
@@ -948,8 +1228,10 @@ class Desktop:
     def tick(self):
         s = self.s
         try:
-            while not s.events.empty():
-                self.event(*s.events.get_nowait())
+            deadline = time.monotonic() + 0.045
+            with self.db.write_batch():
+                while not s.events.empty() and time.monotonic() < deadline:
+                    self.event(*s.events.get_nowait())
             if (
                 s.running
                 and self.root.state() in ("iconic", "withdrawn")
@@ -996,7 +1278,7 @@ class Desktop:
             s.stop()
             self.msg.set("Processing stopped · " + type(e).__name__)
         finally:
-            self.root.after(120, self.tick)
+            self.root.after(35 if s.running else 100, self.tick)
 
     def close(self):
         self.s.stop()

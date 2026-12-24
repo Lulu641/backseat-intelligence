@@ -9,6 +9,7 @@ from .capture import observe
 from .core import provider
 from .perception import CaptureError
 from .provider import ProviderError
+from .sequence import review
 
 
 class Session:
@@ -52,6 +53,9 @@ class Session:
         self.running = True
         self.count = 0
         self.config = options.copy()
+        self.config["_live_ok"] = lambda: (
+            not (self.paused.is_set() or self.stopped.is_set())
+        )
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
@@ -63,11 +67,13 @@ class Session:
             while active():
                 generation = self.generation
                 item = next(stream, None)
+                if item and self.config.get("series"):
+                    item["series"] = self.config["series"]
                 if item is None:
                     break
                 self.events.put(("sample", (generation, item)))
                 # Bound the number of decoded frames pending a UI decision.
-                while self.events.qsize() > 3 and not self.stopped.wait(0.05):
+                while self.events.qsize() > 24 and not self.stopped.wait(0.01):
                     pass
         except CaptureError as exc:
             self.events.put(("notice", str(exc)))
@@ -99,14 +105,15 @@ class Session:
             row = context[0]
         context = [x for x in context if x["id"] != row["id"]]
         self.question = question[:1200]
-        frames = []
+        selection = []
         if options.get("images") and focus:
-            frames = self.archive.visuals(focus, key, 6 if question else 1)
-        self.frame_ids = [x["id"] for x in frames]
+            selection = options.get("selection") or [
+                (focus, self.archive.store.visual_ids(focus, key))
+            ]
+            if not question:
+                selection = [(focus, selection[0][1][-1:])]
+        self.frame_ids = [i for _, keys in selection for i in keys]
         row.pop("image_path", None)
-        if frames:
-            row["_frames"] = frames
-            row["image_path"] = frames[-1]["image_path"]
         # Place the recent dialogue ahead of keyword hits, including short follow-ups.
         if question and focus:
             dialogue = [
@@ -131,7 +138,9 @@ class Session:
         )
         # Never fold a multi-session answer back into a narrower source session.
         destination = row["session_id"]
-        if any(x["session_id"] != destination for x in context):
+        if any(x["session_id"] != destination for x in context) or any(
+            k != destination for k, _ in selection
+        ):
             destination = uuid.uuid4().hex
         generation = self.generation
         self.busy = True
@@ -139,7 +148,60 @@ class Session:
 
         def run():
             try:
-                text = backend.react(row, context, options["first"])
+                frames = []
+                for episode, (session, keys) in enumerate(selection, 1):
+                    for i in keys:
+                        if generation != self.generation:
+                            return
+                        f = self.archive.store.get(i)
+                        if (
+                            not f
+                            or f["session_id"] != session
+                            or not self.archive.frame(f)
+                        ):
+                            raise ProviderError(
+                                f"Frame #{i} unavailable. Review stopped."
+                            )
+                        frames.append(dict(f, _episode=episode))
+                if frames and len(frames) <= 10:
+                    row["_frames"] = frames
+                    row["image_path"] = frames[-1]["image_path"]
+
+                def checkpoint(group, text):
+                    self.events.put(
+                        (
+                            "chapter",
+                            (
+                                generation,
+                                destination,
+                                [r["id"] for r in group],
+                                text,
+                                options["model"],
+                            ),
+                        )
+                    )
+
+                def progress(n, total):
+                    if n > 1:
+                        self.turns += 1
+                    if total > 1:
+                        self.events.put(
+                            (
+                                "notice",
+                                f"Reviewing {len(frames)} frames · request {n} of {total}",
+                            )
+                        )
+
+                text = review(
+                    backend,
+                    row,
+                    context,
+                    options["first"],
+                    frames,
+                    lambda: self.generation == generation,
+                    progress,
+                    checkpoint,
+                )
                 self.events.put(
                     (
                         "answer",

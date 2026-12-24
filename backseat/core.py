@@ -63,7 +63,7 @@ class Archive:
         record["text"] = " ".join(filter(None, [obs["summary"], obs.get("transcript")]))
         return self.store.add_observation(record)
 
-    def visuals(self, session, through=None, limit=6):
+    def visuals(self, session, through=None, limit=-1):
         return [
             r for r in self.store.visual_rows(session, through, limit) if self.frame(r)
         ]

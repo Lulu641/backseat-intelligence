@@ -111,6 +111,120 @@ class WindowCapture:
             )
 
 
+def stream_window(screen, settings, gate):
+    """Consume ordered Windows compositor frames for this one foreground window."""
+    from windows_capture import WindowsCapture
+    from PIL import Image
+    from .sequence import space
+    import threading, queue
+
+    active = settings["_live_ok"]
+    start = time.monotonic()
+    n = 0
+    while gate():
+        screen.check()
+        capture = WindowsCapture(window_hwnd=screen.handle, cursor_capture=False)
+        pending = queue.Queue(maxsize=36)
+        done = threading.Event()
+        errors = []
+
+        def abort(message):
+            errors.append(message)
+            done.set()
+
+        @capture.event
+        def on_frame_arrived(frame, control):
+            if not active() or done.is_set():
+                control.stop()
+                done.set()
+                return
+            try:
+                screen.check()
+                now = time.monotonic() - start
+                image = Image.frombytes(
+                    "RGB",
+                    (frame.width, frame.height),
+                    frame.frame_buffer.tobytes(),
+                    "raw",
+                    "BGRX",
+                )
+                screen.check()
+                if active():
+                    pending.put_nowait((now, image))
+            except queue.Full:
+                abort(
+                    "Window capture stopped because storage could not keep up. Use a local file for exact coverage."
+                )
+                control.stop()
+            except Exception:
+                abort("Window or privacy state changed. Capture stopped.")
+                control.stop()
+
+        @capture.event
+        def on_closed():
+            done.set()
+
+        def sound():
+            try:
+
+                def ok():
+                    if done.is_set() or not active():
+                        return False
+                    screen.check()
+                    return True
+
+                for item in live(dict(settings, source="Audio"), screen.folder, ok):
+                    if not ok():
+                        return
+                    pending.put_nowait((None, item))
+            except Exception:
+                abort("Audio interrupted. Capture stopped.")
+
+        worker = capture.start_free_threaded()
+        audio = None
+        if settings["audio"] is not None:
+            audio = threading.Thread(target=sound, daemon=True)
+            audio.start()
+        try:
+            while active() and (not done.is_set() or not pending.empty()):
+                if errors:
+                    break
+                screen.check()
+                try:
+                    offset, item = pending.get(timeout=0.08)
+                except queue.Empty:
+                    continue
+                if not active():
+                    break
+                if offset is None:
+                    yield item
+                    continue
+                if n % 60 == 0:
+                    space(screen.folder)
+                n += 1
+                yield px._observe(
+                    "window",
+                    "visual",
+                    f"Window frame {n} at {offset:.3f}s",
+                    dict(
+                        offset_seconds=offset,
+                        frame_number=n,
+                        selection_reason="compositor",
+                    ),
+                    application=screen.info["application"],
+                    image_path=px._save_image(item, screen.folder),
+                )
+        finally:
+            done.set()
+            worker.stop()
+            if audio:
+                audio.join(timeout=2)
+        if errors:
+            raise px.CaptureError(errors[0])
+        if active():
+            return
+
+
 def loopback():
     import soundcard
 
@@ -130,6 +244,9 @@ def live(settings, folder, gate):
                 return
             time.sleep(0.1)
         screen = WindowCapture(folder, excluded)
+        if settings.get("every"):
+            yield from stream_window(screen, settings, gate)
+            return
     if settings["source"] == "Display":
         screen = px.ScreenCapture(settings["monitor"], folder, excluded=excluded)
     audio = settings["audio"]
@@ -188,6 +305,11 @@ def live(settings, folder, gate):
 
 def observe(config, folder, gate):
     if config["source"] == "Media":
+        if config.get("every"):
+            from .sequence import decode
+
+            yield from decode(config, folder, gate)
+            return
         media = px.MediaCapture(
             config["path"], folder, transcriber=config.get("transcriber")
         )
