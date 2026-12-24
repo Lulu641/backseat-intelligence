@@ -95,7 +95,7 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             LocalProvider(endpoint="http://example.com")
         with self.assertRaises(ValueError):
-            LocalProvider(endpoint="http://127.0.0.1:11434@evil.com")
+            LocalProvider(endpoint="http://127.0.0.1:11434@example.invalid")
 
     def test_local_real_provider_contract(self):
         provider = LocalProvider(model="test:latest")
