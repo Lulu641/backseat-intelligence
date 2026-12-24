@@ -1,13 +1,14 @@
 """Persistence boundary, scoped evidence and bounded retrieval."""
+
+import json
 import os
 import re
 import sys
-import json
 import zipfile
 from pathlib import Path
 
 from .memory import MemoryStore
-from .provider import LocalProvider, CodexProvider
+from .provider import CodexProvider, LocalProvider
 
 
 def data_dir():
@@ -15,13 +16,20 @@ def data_dir():
         return Path(os.environ["BACKSEAT_DATA"]).expanduser().resolve()
     if sys.platform == "darwin":
         return Path.home() / "Library/Application Support/Backseat Intelligence"
-    return Path(os.getenv("LOCALAPPDATA", Path.home() / ".local/share")) / "Backseat Intelligence"
+    return (
+        Path(os.getenv("LOCALAPPDATA", Path.home() / ".local/share"))
+        / "Backseat Intelligence"
+    )
 
 
 def provider(config):
     if config["mode"] == "Codex":
-        return CodexProvider(model=config["model"], executable=config["cli"] or "codex",
-                             allow_hosted=config["consent"], allow_image=config["images"])
+        return CodexProvider(
+            model=config["model"],
+            executable=config["cli"] or "codex",
+            allow_hosted=config["consent"],
+            allow_image=config["images"],
+        )
     if config["mode"] == "Ollama":
         return LocalProvider(model=config["model"], allow_image=config["images"])
     raise ValueError("Select a model in Settings first.")
@@ -38,8 +46,13 @@ class Archive:
 
     def frame(self, row):
         path = Path(row.get("image_path") or "")
-        if (path.parent == self.frames and re.fullmatch("[0-9a-f]{32}\\.jpg",path.name)
-                and not path.is_symlink() and path.is_file() and path.resolve().parent == self.frames):
+        if (
+            path.parent == self.frames
+            and re.fullmatch("[0-9a-f]{32}\\.jpg", path.name)
+            and not path.is_symlink()
+            and path.is_file()
+            and path.resolve().parent == self.frames
+        ):
             return path
         return None
 
@@ -52,11 +65,13 @@ class Archive:
 
     def recall(self, question, session=None):
         hits = {}
-        for term in sorted(set(re.findall(r"\w{4,}",question)),key=len,reverse=True)[:4]:
+        for term in sorted(set(re.findall(r"\w{4,}", question)), key=len, reverse=True)[
+            :4
+        ]:
             for row in self.store.search(term, 4, session_id=session):
                 hits[row["id"]] = row
         for row in self.store.context(limit=6, session_id=session):
-            hits.setdefault(row["id"],row)
+            hits.setdefault(row["id"], row)
         return list(hits.values())[:10]
 
     def delete(self, key=None):
@@ -66,17 +81,20 @@ class Archive:
             self.store.delete(key)
         keep = {x.get("image_path") for x in self.store.export()["memories"]}
         for path in self.frames.glob("*.jpg"):
-            if str(path) not in keep and self.frame({"image_path":str(path)}):
+            if str(path) not in keep and self.frame({"image_path": str(path)}):
                 path.unlink()
 
     def export(self, destination):
         data = self.store.export()
-        with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED) as file:
+        with zipfile.ZipFile(
+            destination, "x", compression=zipfile.ZIP_DEFLATED
+        ) as file:
             for row in data["memories"]:
                 image = self.frame(row)
-                row.pop("image_path",None)
+                row.pop("image_path", None)
                 if image:
                     row["image_path"] = "evidence/" + image.name
                     file.write(image, row["image_path"])
-            file.writestr("memories.json", json.dumps(data, indent=2,ensure_ascii=False))
-
+            file.writestr(
+                "memories.json", json.dumps(data, indent=2, ensure_ascii=False)
+            )

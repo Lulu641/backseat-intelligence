@@ -15,16 +15,20 @@ class MemoryTests(unittest.TestCase):
         self.store.close()
         self.temp.cleanup()
 
-    def observation(self, text="Blue fish crossed river", session_id="sample", application="game"):
-        return self.store.add_observation({
-            "summary": text,
-            "timestamp": "2026-12-24T07:00:00+00:00",
-            "source": "synthetic",
-            "session_id": session_id,
-            "application": application,
-            "evidence": [{"frame_hash": "test123", "offset_ms": 100}],
-            "confidence": 0.9,
-        })
+    def observation(
+        self, text="Blue fish crossed river", session_id="sample", application="game"
+    ):
+        return self.store.add_observation(
+            {
+                "summary": text,
+                "timestamp": "2026-12-24T07:00:00+00:00",
+                "source": "synthetic",
+                "session_id": session_id,
+                "application": application,
+                "evidence": [{"frame_hash": "test123", "offset_ms": 100}],
+                "confidence": 0.9,
+            }
+        )
 
     def test_persistence_and_provenance(self):
         oid = self.observation()
@@ -40,18 +44,29 @@ class MemoryTests(unittest.TestCase):
 
     def test_four_layers_and_revisions(self):
         oid = self.observation()
-        wid = self.store.add_working("Current game is fishing", [oid], session_id="sample")
-        eid = self.store.add_reflection("Fish may cross river", [oid], kind="hypothesis")
-        sid = self.store.add_reflection("Fish are aquatic animals", [oid, eid], kind="concept")
-        new = self.store.revise_theory(eid, "Only evidence of one fish crossing", [oid], confidence=0.3)
-        self.assertEqual({r["layer"] for r in self.store.timeline()}, {
-            "sensory", "working", "episodic", "semantic"
-        })
+        wid = self.store.add_working(
+            "Current game is fishing", [oid], session_id="sample"
+        )
+        eid = self.store.add_reflection(
+            "Fish may cross river", [oid], kind="hypothesis"
+        )
+        sid = self.store.add_reflection(
+            "Fish are aquatic animals", [oid, eid], kind="concept"
+        )
+        new = self.store.revise_theory(
+            eid, "Only evidence of one fish crossing", [oid], confidence=0.3
+        )
+        self.assertEqual(
+            {r["layer"] for r in self.store.timeline()},
+            {"sensory", "working", "episodic", "semantic"},
+        )
         self.assertEqual(self.store.get(wid)["evidence_ids"], [oid])
         self.assertEqual(self.store.get(new)["supersedes"], eid)
         self.assertEqual(self.store.get(sid)["kind"], "concept")
         self.assertNotIn(eid, [r["id"] for r in self.store.list_theories()])
-        self.assertIn(eid, [r["id"] for r in self.store.list_theories(include_superseded=True)])
+        self.assertIn(
+            eid, [r["id"] for r in self.store.list_theories(include_superseded=True)]
+        )
         with self.assertRaises(ValueError):
             self.store.revise_theory(eid, "Stale revision", [oid])
 
