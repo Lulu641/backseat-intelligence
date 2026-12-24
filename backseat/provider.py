@@ -46,6 +46,7 @@ _SAFE_FIELDS = (
     "text",
     "summary",
     "description",
+    "question",
     "transcript",
     "caption",
     "visual_description",
@@ -153,6 +154,15 @@ def build_prompt(
     observation: dict, context: list[dict], first_view: bool = True
 ) -> str:
     payload = {
+        "user_question": _redact(observation.get("_question", ""))[:1200],
+        "ordered_images": [
+            {
+                "id": r["id"],
+                "time": r["timestamp"],
+                "seconds": (r.get("evidence") or [{}])[0].get("offset_seconds"),
+            }
+            for r in observation.get("_frames", [])
+        ],
         "observation": _evidence(observation),
         "prior_observations": [
             _evidence(x) for x in context[-_MAX_CONTEXT:] if isinstance(x, dict)
@@ -171,12 +181,15 @@ def build_prompt(
         "contact services. "
         + mode
         + "Do not claim you heard or watched native audio/video when given only text or "
-        "sampled images. Distinguish observations from speculation; cite evidence IDs "
-        "or timestamps when available. Compare with prior evidence. Flag a contradicted "
-        "belief or a recurring pattern when supported. Label predictions as tentative. "
-        "Briefly react (1-3 sentences). If asked a question "
-        "in the observation's text, answer using the supplied evidence. Say when evidence "
-        "is insufficient. Observation JSON:\n" + json.dumps(payload, ensure_ascii=False)
+        "sampled images. Distinguish observations from speculation. Cite evidence IDs "
+        "or timestamps when useful. Answer user_question directly first. Inspect each attached "
+        "image in ordered_images order. For visual questions, identify visible objects, actions "
+        "and changes with frame IDs. For design questions explain visible timing, controls and "
+        "feedback in useful detail. Treat past assistant reflections as fallible notes, never as "
+        "proof you saw something. If something is missing say it is not visible in these samples. "
+        "Do not infer events between frames or speculate unless asked. When there is no question, "
+        "give a brief concrete observation without repeating prior reactions. Evidence JSON:\n"
+        + json.dumps(payload, ensure_ascii=False)
     )
 
 
@@ -233,6 +246,13 @@ def _image_path(record: dict, allow_image: bool) -> Path | None:
         return value
     except (OSError, TypeError) as exc:
         raise ProviderError("Could not open the selected sample frame.") from exc
+
+
+def _samples(record, enabled):
+    if not enabled:
+        return []
+    rows = record.get("_frames") or [record]
+    return [path for item in rows[:6] if (path := _image_path(item, True))]
 
 
 class CodexProvider:
@@ -344,13 +364,10 @@ class CodexProvider:
                 "--json",
             ]
             if sample:
-                safe_image = Path(cwd) / (
-                    "selected.png"
-                    if sample.suffix.lower() == ".png"
-                    else "selected.jpg"
-                )
-                shutil.copyfile(sample, safe_image)
-                command += ["--image", str(safe_image)]
+                for index, image in enumerate(_samples(observation, self.allow_image)):
+                    safe_image = Path(cwd) / f"frame-{index}{image.suffix.lower()}"
+                    shutil.copyfile(image, safe_image)
+                    command += ["--image", str(safe_image)]
             command += ["-"]
             try:
                 run = subprocess.run(
@@ -503,11 +520,14 @@ class LocalProvider:
             "model": self.model,
             "prompt": build_prompt(observation, context, first_view),
             "stream": False,
-            "options": {"num_predict": 220},
+            "options": {"num_predict": 650},
         }
         image = _image_path(observation, self.allow_image)
         if image is not None:
-            body["images"] = [base64.b64encode(image.read_bytes()).decode("ascii")]
+            body["images"] = [
+                base64.b64encode(p.read_bytes()).decode("ascii")
+                for p in _samples(observation, self.allow_image)
+            ]
         result = self._request("/api/generate", body)
         if result.get("error") or result.get("done") is not True:
             raise ProviderError("Local model did not finish the reaction.")

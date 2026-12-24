@@ -63,6 +63,11 @@ class Archive:
         record["text"] = " ".join(filter(None, [obs["summary"], obs.get("transcript")]))
         return self.store.add_observation(record)
 
+    def visuals(self, session, through=None, limit=6):
+        return [
+            r for r in self.store.visual_rows(session, through, limit) if self.frame(r)
+        ]
+
     def recall(self, question, session=None):
         hits = {}
         for term in sorted(set(re.findall(r"\w{4,}", question)), key=len, reverse=True)[

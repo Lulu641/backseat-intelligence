@@ -1,6 +1,7 @@
 """Backseat Intelligence desktop."""
 
 import json
+import re
 import os
 import threading
 import time
@@ -13,6 +14,7 @@ from PIL import Image, ImageTk
 from .core import Archive, data_dir, provider
 from .perception import WhisperCppTranscriber, list_audio_devices, list_monitors
 from .session import Session
+from .handoff import export_session, open_draft
 
 WHITE = "#ffffff"
 BG = "#f3f6fc"
@@ -203,6 +205,34 @@ class Desktop:
         return box
 
     def companion(self, page):
+        composer = frame(page, WHITE, padx=14, pady=12)
+        composer.pack(side="bottom", fill="x", pady=(0, 0))
+        label(
+            composer,
+            "Ask about recent frames or start with a frame ID, e.g. #125",
+            10,
+            INK,
+            True,
+        ).pack(anchor="w", pady=(0, 5))
+        row = frame(composer)
+        row.pack(fill="x")
+        button(row, "Ask", self.send, True).pack(side="right", padx=(8, 0))
+        border = frame(row, BLUE, padx=2, pady=2)
+        border.pack(fill="x", expand=True)
+        self.ask = tk.Entry(
+            border,
+            bg=WHITE,
+            fg=INK,
+            insertbackground=INK,
+            relief="flat",
+            font=(FONT, 12),
+            width=12,
+        )
+        self.ask.pack(fill="x", ipadx=8, ipady=9)
+        self.ask.bind("<Return>", lambda *_: self.send())
+        self.root.bind(
+            "<Control-l>", lambda *_: (self.show("Companion"), self.ask.focus_set())
+        )
         top = frame(page, padx=16, pady=14)
         top.pack(fill="x")
         row = frame(top)
@@ -231,13 +261,12 @@ class Desktop:
         self.hint.pack(anchor="w", pady=(7, 0))
         chat = frame(page, padx=16, pady=12)
         chat.pack(fill="both", expand=True, pady=(14, 0))
-        label(chat, "Conversation", 13, INK, True).pack(anchor="w")
-        row = frame(chat)
-        row.pack(side="bottom", fill="x", pady=(9, 0))
-        self.ask = tk.Entry(row, bg=BG, fg=INK, relief="flat", font=(FONT, 11))
-        self.ask.pack(side="left", fill="x", expand=True, ipady=9)
-        self.ask.bind("<Return>", lambda *_: self.send())
-        button(row, "Ask", self.send, True).pack(side="left", padx=(8, 0))
+        header = frame(chat)
+        header.pack(fill="x")
+        button(header, "Open in Codex", self.handoff).pack(side="right")
+        label(header, "Conversation", 13, INK, True).pack(side="left")
+        scrollbar = ttk.Scrollbar(chat)
+        scrollbar.pack(side="right", fill="y")
         self.chat = tk.Text(
             chat,
             font=(FONT, 11),
@@ -249,6 +278,8 @@ class Desktop:
             height=5,
             pady=6,
         )
+        self.chat.config(yscrollcommand=scrollbar.set)
+        scrollbar.config(command=self.chat.yview)
         self.chat.pack(fill="both", expand=True)
         self.chat.tag_config(
             "title", font=(FONT, 10, "bold"), foreground=BLUE, spacing1=6
@@ -442,7 +473,7 @@ class Desktop:
             ),
             (
                 "images",
-                "Attach the selected image to model requests, including hosted requests",
+                "Attach frames to model requests (up to 6 for questions, 1 for reactions)",
             ),
             ("auto", "Request occasional automatic reactions during observation"),
             ("history", "Include other sessions when asking questions"),
@@ -774,7 +805,8 @@ class Desktop:
                     if options["history"] and not key
                     else "one session"
                 )
-                + (" and a sample image" if options["images"] else "")
+                + (" and up to 6 frames from that session" if options["images"] else "")
+                + (f" through frame #{key}" if key and question else "")
                 + " with Codex?",
             ):
                 return
@@ -792,9 +824,56 @@ class Desktop:
         except ValueError as e:
             self.msg.set(str(e))
 
+    def handoff(self):
+        if not self.ready():
+            return
+        if not self.s.session:
+            self.msg.set("Select a previous session with Timeline → React first.")
+            return
+        include = False
+        if self.settings["images"].get():
+            answer = messagebox.askyesnocancel(
+                "Include recent frames?",
+                "Include up to six recent frames from the current session? Choose No for text only.",
+            )
+            if answer is None:
+                return
+            include = answer
+        if not messagebox.askokcancel(
+            "Open in Codex?",
+            "Save the current session’s latest 1,000 replies and available questions"
+            + (" plus selected images" if include else "")
+            + " in a separate local folder and open a Codex draft? Review before sending. "
+            "Sending shares this context with Codex. The copy remains after archive deletion.",
+        ):
+            return
+        try:
+            folder = export_session(self.archive, self.s.session, include)
+        except (ValueError, OSError) as exc:
+            self.msg.set(str(exc))
+            return
+        try:
+            open_draft(folder)
+            self.msg.set(
+                "Draft requested. Review it in Codex. Copy saved in " + str(folder)
+            )
+        except Exception:
+            self.msg.set("Open this folder in Codex manually: " + str(folder))
+
     def send(self):
         q = self.ask.get().strip()
         if q:
+            target = re.match(r"^#([0-9]{1,18})\s+(.+)$", q)
+            if target:
+                key = int(target.group(1))
+                record = self.db.get(key)
+                if not record or not self.archive.frame(record):
+                    return self.msg.set("Choose a saved visual frame ID from Timeline.")
+                if self.s.running and record["session_id"] != self.s.session:
+                    return self.msg.set("Stop observing before switching sessions.")
+                if not self.s.running:
+                    self.s.session = record["session_id"]
+                return self.request(q, key=key)
             if not self.s.session and not self.settings["history"].get():
                 return self.msg.set(
                     "Select a timeline experience and click React, or enable history in Settings."
@@ -852,9 +931,16 @@ class Desktop:
             gen, text, ids, session, model = data
             if gen != s.generation:
                 return
-            self.db.add_reflection(text, ids, session_id=session, source=model)
+            self.db.add_reflection(
+                text, ids, session_id=session, source=model, question=s.question
+            )
             self.db.add_working(text[:500], ids, session_id=session, confidence=0.5)
-            self.say(model + " · interpretation", text)
+            proof = (
+                "Frames " + ", ".join(f"#{i}" for i in s.frame_ids)
+                if s.frame_ids
+                else "Text only"
+            )
+            self.say(model + " · " + proof, text)
             self.msg.set("Reaction saved with evidence links.")
             if self.page in ("Memory", "Timeline"):
                 self.refresh()

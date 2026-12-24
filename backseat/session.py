@@ -22,6 +22,8 @@ class Session:
         self.generation = 0
         self.session = ""
         self.turns = 0
+        self.question = ""
+        self.frame_ids = []
         self.count = 0
 
     def pause(self):
@@ -79,19 +81,54 @@ class Session:
             raise ValueError("A model request is running.")
         backend = provider(options)
         row = self.archive.store.get(key) if key else None
+        if key and not row:
+            raise ValueError("That observation is no longer available.")
         if row:
             scope = row["session_id"]
+        focus = row["session_id"] if row else self.session or scope
+        if question and focus and scope is not None:
+            scope = focus
         context = self.archive.recall(question, scope)
+        if not row and focus:
+            latest = self.archive.store.timeline(1, session_id=focus)
+            if latest:
+                row = latest[0]
         if not row:
             if not context:
                 raise ValueError("Observe a source or select a memory first.")
             row = context[0]
         context = [x for x in context if x["id"] != row["id"]]
-        if not self.archive.frame(row):
-            row.pop("image_path", None)
+        self.question = question[:1200]
+        frames = []
+        if options.get("images") and focus:
+            frames = self.archive.visuals(focus, key, 6 if question else 1)
+        self.frame_ids = [x["id"] for x in frames]
+        row.pop("image_path", None)
+        if frames:
+            row["_frames"] = frames
+            row["image_path"] = frames[-1]["image_path"]
+        # Place the recent dialogue ahead of keyword hits, including short follow-ups.
+        if question and focus:
+            dialogue = [
+                x
+                for x in self.archive.store.timeline(
+                    12, layer="episodic", session_id=focus
+                )
+                if x["kind"] == "reflection" and x["id"] != row["id"]
+            ][:3]
+            context = list(
+                {
+                    x["id"]: x for x in dialogue + context if x["kind"] != "context"
+                }.values()
+            )[:10]
+        if key:
+            # No future observations or answers in an earlier scene review.
+            context = [x for x in context if x["id"] < key]
         if question:
-            row["text"] = "Question: " + question[:1200] + "\nEvidence: " + row["text"]
-        ids = [row["id"]] + [x["id"] for x in context]
+            row["_question"] = self.question
+        ids = list(
+            dict.fromkeys([row["id"], *self.frame_ids, *(x["id"] for x in context)])
+        )
         # Never fold a multi-session answer back into a narrower source session.
         destination = row["session_id"]
         if any(x["session_id"] != destination for x in context):

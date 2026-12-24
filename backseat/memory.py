@@ -205,6 +205,7 @@ class MemoryStore:
         kind: str = "reflection",
         layer: str | None = None,
         source: str = "reflection",
+        question: str = "",
     ) -> int:
         """Store explicit interpretations with evidence, distinct from observations."""
         if kind not in {"reflection", "concept", "hypothesis", "prediction"}:
@@ -216,6 +217,7 @@ class MemoryStore:
             dict(
                 text=text,
                 layer=chosen_layer,
+                question=question,
                 kind=kind,
                 source=source,
                 confidence=confidence,
@@ -268,6 +270,15 @@ class MemoryStore:
                 "SELECT * FROM memories WHERE id=?", (memory_id,)
             ).fetchone()
             return self._row(row) if row is not None else None
+
+    def visual_rows(self, session, through=None, limit=6):
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM memories WHERE session_id=? AND id<=? AND kind='observation' "
+                "AND json_extract(payload,'$.modality')='visual' ORDER BY id DESC LIMIT ?",
+                (session, through or 2**63 - 1, limit),
+            ).fetchall()
+            return [self._row(row) for row in reversed(rows)]
 
     def timeline(
         self,
