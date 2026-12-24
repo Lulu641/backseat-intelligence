@@ -1,6 +1,21 @@
 # Verification log
 
-Development preview 0.1.0.dev1. These results describe a Windows run with Python 3.12.3. The automated suite uses temporary data, generated test patterns, silence and provider doubles. It never requires an account or reads a real microphone.
+## Development preview 0.1.0.dev2
+
+Windows, Python 3.12.3. All 38 automated tests passed locally with FFmpeg available. The checks below use a temporary archive, generated test patterns, silence and a dedicated Chrome profile. The live hosted checks are separate from the automated suite.
+
+| Check | Result |
+| --- | --- |
+| Full-length local video | The desktop app imported 20 minutes of 160 × 90 synthetic video at 24 fps in about 57 seconds on the test machine, including pause and resume. After reopening the archive, every JPEG was present and all 28,800 timestamps matched the expected sequence to within 0.00001 s. This throughput does not predict HD performance. |
+| Ordered offline review | Reopened the test archive and passed each batch to a local counting adapter. All 28,800 IDs arrived in exact order across 1,800 grids of 1536 × 960 pixels, 180 visual batches and 21 synthesis calls. The adapter verified image files and counts. It performed no inference. |
+| Hosted image test | A silent 16-frame clip contained a red circle only in the fifth frame. A real ChatGPT-authenticated CLI turn requesting gpt-6.3-astra received one grid and correctly reported the shape, position and 0.500 s timestamp. It did not receive native audio or video. |
+| Desktop handoff | A file-based draft alone failed to read a synthetic manifest. The direct option submitted the synthetic transcript and images through CLI input, verified a completed turn and obtained the saved thread ID. A separate two-turn synthetic test recalled the project label and two colors in order. A full-length hosted review or transfer was not attempted. |
+| Viewer and deletion | Requested the image by archive ID, clicked the [inline picture](inline.png), saved a byte-identical JPEG and jumped to the same [viewer frame](viewer.png). Range selection covered the requested interval. Erasing the temporary archive left the original clip and separately saved image intact. |
+| Browser capture | A dedicated Chrome window played a silent local test pattern. The final queue check kept running through the test interval and saved 214 delivered frames with all three colors. This measures compositor deliveries, not unique video frames or a guaranteed frame rate. No YouTube, private browser profile or live microphone was captured. |
+
+To repeat the long offline test, start the installed development environment with Tk and FFmpeg available and run `python tools/check_episode.py`. Leave its test window visible. It generates its own temporary fixture and may take several minutes. The tool uses a local counting adapter. It never invokes a model.
+
+## Earlier development preview 0.1.0.dev1
 
 | Check | Result and reproduction |
 | --- | --- |

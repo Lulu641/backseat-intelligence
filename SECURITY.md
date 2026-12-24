@@ -2,6 +2,10 @@
 
 Use GitHub private vulnerability reporting on this repository if available. Otherwise open a minimal issue requesting a private channel. Do not post personal media, database exports, tokens, CLI logs, working exploits or sensitive reproduction details publicly.
 
+## Exports and model history
+
+Ordinary reactions request ephemeral CLI execution. **Send directly to Codex** explicitly creates a persistent conversation using supplied text and image attachments. Both the selected transcript and the requested frames may be sensitive. The folder and ZIP in `handoffs` are independent copies. A file-based draft includes an absolute path. Archive deletion cannot revoke external access, remove Codex history or erase exported files. Clear those copies separately.
+
 ## Trust boundaries
 
 - Capture only material you are authorized to process. Use a dedicated window or clean display. Disable notifications. Stop before opening private windows, sign-ins, password managers or protected content. Foreground title and application checks can miss sensitive content between samples and elsewhere on a monitor. They cannot inspect spoken secrets. A live input may include bystanders or other apps.
