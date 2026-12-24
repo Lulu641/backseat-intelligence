@@ -1,14 +1,21 @@
 """Create an explicit, reviewable snapshot. No writes to Codex internals."""
 
 from pathlib import Path
-import os, sys, subprocess, shutil, tempfile, json
+import os
+import sys
+import subprocess
+import shutil
+import tempfile
+import json
 from urllib.parse import urlencode
 
 
 import zipfile
 
 
-def export_session(archive, session, include_images, selection=None):
+def export_session(
+    archive, session, include_images, selection=None, active=lambda: True, series=""
+):
     if not session:
         raise ValueError("Choose an episode first.")
     scope = selection or [(session, archive.store.visual_ids(session))]
@@ -35,6 +42,8 @@ def export_session(archive, session, include_images, selection=None):
             )
             if include_images:
                 for key in keys:
+                    if not active():
+                        raise ValueError("Export stopped.")
                     r = archive.store.get(key)
                     if not r or r["session_id"] != sid or not archive.frame(r):
                         raise ValueError(f"Frame #{key} unavailable. Export cancelled.")
@@ -49,6 +58,18 @@ def export_session(archive, session, include_images, selection=None):
                             seconds=(r["evidence"] or [{}])[0].get("offset_seconds"),
                         )
                     )
+        if series:
+            for note in archive.store.series_notes(series):
+                if note["session_id"] not in {sid for sid, _ in scope}:
+                    turns.append(
+                        dict(
+                            time=note["timestamp"],
+                            user=note.get("question", ""),
+                            assistant=note["text"],
+                            episode="Series",
+                            evidence_ids=note["evidence_ids"],
+                        )
+                    )
         if not turns and not images:
             raise ValueError("No conversation or frames selected.")
         manifest = directory / "conversation.json"
@@ -59,6 +80,8 @@ def export_session(archive, session, include_images, selection=None):
         with zipfile.ZipFile(directory / "Backseat.zip", "x") as bundle:
             bundle.write(manifest, manifest.name)
             for item in images:
+                if not active():
+                    raise ValueError("Export stopped.")
                 bundle.write(directory / item["file"], item["file"])
     except Exception:
         shutil.rmtree(directory)
@@ -91,16 +114,22 @@ def open_draft(directory):
         raise OSError("Desktop link unavailable")
 
 
-def share_snapshot(folder, backend, active, notify):
-    """Pass actual inputs to a new, user-authorized Codex thread, never rely on its working directory."""
-    from .sequence import sheets, BATCH
-    from .provider import ProviderError
+def transfer_parts(folder):
+    from .sequence import BATCH
 
     manifest = json.loads((folder / "conversation.json").read_text(encoding="utf8"))
     lines = json.dumps(manifest["turns"], ensure_ascii=False)
     parts = [lines[i : i + 24000] for i in range(0, len(lines), 24000)] or ["[]"]
     frames = manifest["frames"]
-    total = max(len(parts), (len(frames) + BATCH - 1) // BATCH)
+    return parts, frames, max(len(parts), (len(frames) + BATCH - 1) // BATCH)
+
+
+def share_snapshot(folder, backend, active, notify):
+    """Pass actual inputs to a new, user-authorized Codex thread, never rely on its working directory."""
+    from .sequence import sheets, BATCH
+    from .provider import ProviderError
+
+    parts, frames, total = transfer_parts(folder)
     tid = None
     for i in range(total):
         if not active():
@@ -127,7 +156,7 @@ def share_snapshot(folder, backend, active, notify):
                     for r in inputs
                 )
                 if len(group) <= 10
-                else "Read numbered tiles left to right, then top to bottom."
+                else "Read numbered tiles left to right, then top to bottom. IDs are archive references interleaved with audio and notes, not sequential frame numbers."
             )
             prompt = (
                 f"Continue my Backseat conversation. Transfer {i + 1}/{total}. "
@@ -143,6 +172,8 @@ def share_snapshot(folder, backend, active, notify):
                 + "\nTranscript excerpt:\n"
                 + (parts[i] if i < len(parts) else "Already provided.")
             )
+            if not active():
+                raise ProviderError("Transfer stopped.")
             notify(i + 1, total, tid)
             tid, text = backend.share_turn(folder, prompt, images, tid)
             (folder / "codex-thread.txt").write_text(tid, encoding="ascii")

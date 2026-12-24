@@ -138,3 +138,71 @@ def test_episode_handoff_and_isolation(tmp_path):
     tid, text = share_snapshot(folder, Stub(), lambda: True, lambda *_: None)
     assert text == "verified" and tid == (folder / "codex-thread.txt").read_text()
     a.store.close()
+
+
+def test_series_recall_survives_restart_and_excludes_later_episodes(tmp_path):
+    a = Archive(tmp_path)
+    ids = []
+    for n, (sid, title) in enumerate([("s1", "Coast"), ("b", "Lake"), ("s2", "Coast")]):
+        key = a.record(
+            dict(
+                kind="visual",
+                summary="example",
+                source="media:test",
+                series=title,
+                episode=f"Part {n}",
+            ),
+            sid,
+        )
+        ids.append(key)
+        a.store.add_reflection(f"summary {sid}", [key], session_id=sid)
+    a.store.close()
+    a = Archive(tmp_path)
+    assert [x["episode"] for x in a.store.sessions("Coast")] == ["Part 0", "Part 2"]
+    assert [x["session_id"] for x in a.store.series_notes("Coast", ids[-1])] == ["s1"]
+    assert [x["session_id"] for x in a.store.series_notes("Coast")] == ["s1", "s2"]
+    a.delete(ids[0])
+    assert [x["session_id"] for x in a.store.series_notes("Coast")] == ["s2"]
+    a.store.close()
+
+
+def test_transfer_size_and_stop_before_next_turn(tmp_path):
+    from backseat.handoff import transfer_parts
+    from backseat.sequence import estimate
+
+    (tmp_path / "conversation.json").write_text(
+        json.dumps({"turns": ["A" * 48000], "frames": []})
+    )
+    assert transfer_parts(tmp_path)[2] == 3
+    assert "201 planned" in estimate(28800)
+    assert "33.5 min" in estimate(28800)
+    calls = []
+
+    class Stub:
+        def share_turn(self, *args):
+            calls.append(args)
+            return str(uuid.uuid4()), "ok"
+
+    with pytest.raises(ProviderError):
+        share_snapshot(tmp_path, Stub(), lambda: not calls, lambda *_: None)
+    assert len(calls) == 1
+
+
+def test_lazy_review_does_not_cross_sessions(tmp_path):
+    from backseat.session import FrameSequence
+
+    a = Archive(tmp_path)
+    key = a.record(dict(kind="visual", summary="example", source="window"), "private")
+    frames = FrameSequence(a, [("other", [key])])
+    with pytest.raises(ProviderError):
+        frames[:1]
+    a.store.close()
+
+
+def test_incomplete_transfer_cleanup(tmp_path):
+    a = Archive(tmp_path)
+    key = a.record(dict(kind="visual", summary="example", source="window"), "one")
+    with pytest.raises(ValueError):
+        export_session(a, "one", True, [("one", [key])], active=lambda: False)
+    assert not list((a.root / "handoffs").iterdir())
+    a.store.close()

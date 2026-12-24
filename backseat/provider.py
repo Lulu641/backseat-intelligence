@@ -187,7 +187,7 @@ def build_prompt(
         "or timestamps when useful. Answer user_question directly first. Inspect each attached "
         "image in ordered_images order. For visual questions, identify visible objects, actions "
         "and changes with frame IDs. For design questions explain visible timing, controls and "
-        "feedback in useful detail. Treat past assistant reflections as fallible notes, never as "
+        "feedback in useful detail. For original game research distinguish observed mechanics from proposed design ideas and avoid inferring hidden rules or exact values. Archive IDs include nonvisual events, so ID gaps do not establish missing video frames. Treat past assistant reflections as fallible notes, never as "
         "proof you saw something. If something is missing say it is not visible in these samples. "
         "Do not infer events between frames or speculate unless asked. When there is no question, "
         "give a brief concrete observation without repeating prior reactions. Evidence JSON:\n"

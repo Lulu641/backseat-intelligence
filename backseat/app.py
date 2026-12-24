@@ -15,9 +15,15 @@ from .core import Archive, data_dir, provider
 from .perception import WhisperCppTranscriber, list_audio_devices, list_monitors
 from .session import Session
 from .viewer import Viewer
-from .sequence import request_count
+from .sequence import estimate
 import shutil
-from .handoff import export_session, open_draft, open_thread, share_snapshot
+from .handoff import (
+    export_session,
+    open_draft,
+    open_thread,
+    share_snapshot,
+    transfer_parts,
+)
 
 WHITE = "#ffffff"
 BG = "#f3f6fc"
@@ -78,6 +84,7 @@ class Desktop:
         self.s = Session(self.archive)
         self.mode = tk.StringVar(value="Episode")
         self.series = tk.StringVar()
+        self.episode = tk.StringVar()
         self.every = tk.BooleanVar(value=True)
         self.range_ids = []
         self.photos = []
@@ -260,6 +267,10 @@ class Desktop:
             row, textvariable=self.series, width=16, postcommand=self.series_list
         )
         self.series_box.pack(side="left", padx=(0, 6))
+        label(row, "Episode", 10, INK, True).pack(side="left", padx=(0, 5))
+        ttk.Entry(row, textvariable=self.episode, width=14).pack(
+            side="left", padx=(0, 6)
+        )
         tk.Checkbutton(row, text="Every frame", variable=self.every, bg=WHITE).pack(
             side="left"
         )
@@ -288,7 +299,7 @@ class Desktop:
         mode = ttk.Combobox(
             header,
             textvariable=self.mode,
-            values=["Episode", "Series", "Range", "Latest"],
+            values=["Episode", "Series", "Range", "Latest", "Notes"],
             state="readonly",
             width=9,
         )
@@ -582,11 +593,11 @@ class Desktop:
         if source == "Display" and self.display.get() not in self.monitors:
             return self.msg.set("Select a display first.")
         self.range_ids = []
-        if self.mode.get() == "Range":
-            self.mode.set("Episode")
+        self.mode.set("Episode")
         opts.update(
             every=self.every.get() and source in ("Media", "Window"),
             series=self.series.get().strip()[:100],
+            episode=self.episode.get().strip()[:100],
         )
         audio = None if source == "Media" else self.devices.get(self.audio.get())
         if source == "Audio" and audio is None:
@@ -618,7 +629,12 @@ class Desktop:
         notice += "\n\nSave selected frames, measurements and optional transcripts locally. Use only authorized content. Stop before sensitive activity. Private windows and secrets may be missed."
         if opts["every"]:
             notice += "\n\nEvery frame can use several GB per episode. Local video decodes every frame. Windows delivers a best-effort stream. Stop to finish."
+        if opts.get("series"):
+            notice += (
+                "\nSeries: " + opts["series"] + " / " + (opts["episode"] or target)
+            )
         if opts["auto"] and opts["mode"] != "Off":
+            notice += "\nAutomatic requests are at most one every 15 seconds while processing. A 20-minute live session could use about 80 requests. ChatGPT limits apply for Codex."
             if opts["mode"] == "Codex" and not opts["consent"]:
                 return self.msg.set(
                     "Enable hosted consent or turn off automatic reactions."
@@ -866,6 +882,10 @@ class Desktop:
     def recap(self):
         if not self.ready():
             return
+        if self.mode.get() == "Notes":
+            return self.request(
+                "Summarize the prior episode notes chronologically. Distinguish uncertain inferences and identify what still needs visual confirmation."
+            )
         if not self.settings["images"].get():
             return self.msg.set("Enable Attach frames in Settings for a visual review.")
         self.request(
@@ -881,6 +901,24 @@ class Desktop:
         if options["mode"] == "Codex" and not options["consent"]:
             return self.msg.set("Hosted processing is off in Settings.")
         count = 0
+        scope = (
+            "matching sessions"
+            if options["history"] and not key
+            else "the selected session"
+        )
+        series = self.series.get().strip()[:100]
+        if question and not key and self.mode.get() in ("Series", "Notes"):
+            if not series:
+                return self.msg.set("Choose a series name first.")
+            if self.s.running:
+                return self.msg.set("Stop observing before switching episodes.")
+            options["history"] = False
+            options["series_context"] = series
+            scope = f"{series} (including up to six prior episode or series notes)"
+            if self.mode.get() == "Notes":
+                options.update(images=False, notes_only=True)
+            elif not options["images"]:
+                return self.msg.set("Enable Attach frames or select Notes.")
         if question and options["images"]:
             try:
                 selection = self.selection(key)
@@ -891,31 +929,25 @@ class Desktop:
                 return self.msg.set("No frames found in the selection.")
             options["selection"] = selection
             if not key and self.mode.get() == "Series":
-                self.s.session = selection[-1][0]
-                options["history"] = False
+                scope += f" across {len(selection)} sessions"
         if not auto and (options["mode"] == "Codex" or count > 10):
-            info = (
-                f"{count:,} frames in {request_count(count):,} model request(s)"
-                if count
-                else "One frame if available"
-                if options["images"]
-                else "Text only"
+            info = estimate(
+                count if question else int(options["images"]),
+                hosted=options["mode"] == "Codex",
             )
             if count > 10:
-                info += ". Long sequences use reduced-size grids and may take substantial time and subscription usage."
-            scope = (
-                "matching sessions"
-                if options["history"] and not key
-                else "the selected session"
-            )
+                info += "\nReduced-size grids include each frame. Fine details can be missed."
             if not messagebox.askokcancel(
                 "Review with " + options["mode"] + "?",
                 info
                 + "\nIncludes your question and text from "
                 + scope
                 + ". Stop cancels remaining batches.",
+                default="cancel",
             ):
                 return
+        if options.get("series_context") and not options.get("notes_only"):
+            self.s.session = selection[-1][0]
         try:
             self.s.react(
                 options,
@@ -934,6 +966,8 @@ class Desktop:
     def handoff(self):
         if not self.ready():
             return
+        if self.mode.get() == "Notes":
+            return self.msg.set("Choose Series or Episode for a Codex handoff.")
         try:
             selection = self.selection()
         except ValueError as exc:
@@ -956,66 +990,91 @@ class Desktop:
         ):
             return
         options = self.config()
-        direct = False
-        if (
-            options["mode"] == "Codex"
-            and options["consent"]
-            and (options["images"] or not include)
-        ):
-            batches = max(1, (count + 159) // 160) if include else 1
-            direct = messagebox.askyesnocancel(
-                "Send directly to Codex?",
-                f"Yes sends the selected transcript and {count if include else 0:,} images to OpenAI in a new saved thread. "
-                f"At least {batches} request(s). Long sequences use smaller image grids. Subscription limits apply. "
-                "No creates a local ZIP and draft only. Stop cancels remaining requests.",
-            )
-            if direct is None:
-                return
-        else:
-            self.say(
-                "Backseat",
-                "Draft only. Enable Codex sharing and Attach frames in Settings to transfer images directly.",
-            )
         generation = self.s.generation
+        series = self.series.get().strip()[:100] if self.mode.get() == "Series" else ""
         self.msg.set("Preparing local folder and ZIP...")
         self.s.busy = True
 
         def work():
             try:
                 folder = export_session(
-                    self.archive, selection[-1][0], include, selection
+                    self.archive,
+                    selection[-1][0],
+                    include,
+                    selection,
+                    lambda: generation == self.s.generation,
+                    series,
                 )
-                if generation != self.s.generation:
-                    return
-                if direct:
-                    self.s.events.put(("folder", folder))
-
-                    def update(i, total, tid):
-                        self.s.turns += 1
-                        self.s.events.put(
-                            ("notice", f"Sending to Codex · part {i} of {total}")
-                        )
-
-                    result = share_snapshot(
-                        folder,
-                        provider(options),
-                        lambda: generation == self.s.generation,
-                        update,
-                    )
-                    if generation == self.s.generation:
-                        self.s.events.put(("shared", result))
-                else:
-                    self.s.events.put(("handoff", folder))
-            except RuntimeError as exc:
+                _, frames, total = transfer_parts(folder)
                 self.s.events.put(
-                    ("notice", str(exc) + " Attach Backseat.zip from ZIP folder.")
+                    ("prepared", (generation, options, folder, len(frames), total))
                 )
-            except (ValueError, OSError) as exc:
-                self.s.events.put(("notice", str(exc)))
-            finally:
+            except Exception as exc:
+                self.s.events.put(("notice", "Export stopped. " + str(exc)))
                 self.s.events.put(("idle", None))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def prepared(self, data):
+        generation, options, folder, count, total = data
+        self.latest_folder = folder
+        self.zipbutton.pack(side="right", padx=2)
+        self.s.busy = False
+        if generation != self.s.generation:
+            return
+        if (
+            options["mode"] != "Codex"
+            or not options["consent"]
+            or (count and not options["images"])
+        ):
+            self.msg.set(
+                "ZIP ready. Enable Codex sharing and image permission in Settings for direct transfer."
+            )
+            self.reveal()
+            return
+        direct = messagebox.askyesnocancel(
+            "Send directly to Codex?",
+            estimate(count, total)
+            + "\nYes sends this transcript and selected images to OpenAI in a new saved Codex thread. Over ten images use grids. No opens a file-based draft. Cancel keeps only the local ZIP and folder.",
+            default="cancel",
+        )
+        if direct is None:
+            self.msg.set("ZIP ready. Nothing sent.")
+            return
+        if not direct:
+            self.event("handoff", folder)
+            return
+        self.s.busy = True
+
+        def transfer():
+            try:
+
+                def update(i, total, tid):
+                    self.s.turns += 1
+                    self.s.events.put(
+                        ("notice", f"Sending to Codex · part {i} of {total}")
+                    )
+
+                result = share_snapshot(
+                    folder,
+                    provider(options),
+                    lambda: generation == self.s.generation,
+                    update,
+                )
+                if generation == self.s.generation:
+                    self.s.events.put(("shared", result))
+            except Exception as exc:
+                self.s.events.put(
+                    (
+                        "notice",
+                        str(exc)
+                        + " Check ZIP folder. Earlier turns may remain in Codex.",
+                    )
+                )
+            finally:
+                self.s.events.put(("idle", None))
+
+        threading.Thread(target=transfer, daemon=True).start()
 
     def reveal(self):
         if self.latest_folder:
@@ -1086,7 +1145,7 @@ class Desktop:
             photo = re.search(r"(?i)\bframe\s*#?\s*(\d{1,18})\b", q)
             if photo and (
                 re.search(
-                    r"(?i)\b(show|display|send|open|photo|picture|image|screenshot|see)\b",
+                    r"(?i)\b(show|display|send|open|photo|picture|image|screenshot)\b",
                     q,
                 )
                 or photo.group() == q
@@ -1107,7 +1166,7 @@ class Desktop:
                 return self.request(q, key=key)
             if (
                 not self.s.session
-                and self.mode.get() != "Series"
+                and self.mode.get() not in ("Series", "Notes")
                 and not self.settings["history"].get()
             ):
                 return self.msg.set(
@@ -1126,7 +1185,10 @@ class Desktop:
         s = self.s
         if kind == "sample":
             gen, row = data
-            if s.stopped.is_set() or s.paused.is_set() or gen != s.generation:
+            if s.stopped.is_set() or (
+                s.config["source"] != "Media"
+                and (s.paused.is_set() or gen != s.generation)
+            ):
                 path = self.archive.frame(row)
                 if path:
                     path.unlink(missing_ok=True)
@@ -1168,6 +1230,8 @@ class Desktop:
                 ):
                     self.request(key=self.pending, auto=True)
             self.pending = None
+        elif kind == "prepared":
+            self.prepared(data)
         elif kind == "folder":
             self.latest_folder = data
             self.zipbutton.pack(side="right", padx=2)
@@ -1195,7 +1259,12 @@ class Desktop:
             gen, session, group, text, model = data
             if gen == s.generation:
                 self.db.add_reflection(
-                    text, group, session_id=session, source=model, question=s.question
+                    text,
+                    group,
+                    session_id=session,
+                    source=model,
+                    question=s.question,
+                    review_series=s.review_series,
                 )
                 self.say(f"Review #{group[0]} to #{group[-1]}", text)
         elif kind == "idle":
@@ -1207,12 +1276,17 @@ class Desktop:
             if gen != s.generation:
                 return
             self.db.add_reflection(
-                text, ids, session_id=session, source=model, question=s.question
+                text,
+                ids,
+                session_id=session,
+                source=model,
+                question=s.question,
+                review_series=s.review_series,
             )
             self.db.add_working(text[:500], ids, session_id=session, confidence=0.5)
             proof = (
                 "Frames " + ", ".join(f"#{i}" for i in s.frame_ids)
-                if s.frame_ids
+                if s.frame_ids and len(s.frame_ids) <= 10
                 else "Text only"
             )
             if len(s.frame_ids) > 10:
@@ -1231,6 +1305,13 @@ class Desktop:
             deadline = time.monotonic() + 0.045
             with self.db.write_batch():
                 while not s.events.empty() and time.monotonic() < deadline:
+                    if (
+                        s.running
+                        and s.config["source"] == "Media"
+                        and s.paused.is_set()
+                        and not s.stopped.is_set()
+                    ):
+                        break
                     self.event(*s.events.get_nowait())
             if (
                 s.running

@@ -12,6 +12,30 @@ from .provider import ProviderError
 from .sequence import review
 
 
+class FrameSequence:
+    """Resolve only the active batch, with the session scope checked on each read."""
+
+    def __init__(self, archive, selection):
+        self.archive = archive
+        self.refs = [
+            (n, session, i)
+            for n, (session, keys) in enumerate(selection, 1)
+            for i in keys
+        ]
+
+    def __len__(self):
+        return len(self.refs)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        episode, session, key = self.refs[index]
+        r = self.archive.store.get(key)
+        if not r or r["session_id"] != session or not self.archive.frame(r):
+            raise ProviderError(f"Frame #{key} unavailable. Review stopped.")
+        return dict(r, _episode=episode)
+
+
 class Session:
     def __init__(self, archive):
         self.archive = archive
@@ -24,6 +48,7 @@ class Session:
         self.session = ""
         self.turns = 0
         self.question = ""
+        self.review_series = ""
         self.frame_ids = []
         self.count = 0
 
@@ -69,6 +94,8 @@ class Session:
                 item = next(stream, None)
                 if item and self.config.get("series"):
                     item["series"] = self.config["series"]
+                if item and self.config.get("episode"):
+                    item["episode"] = self.config["episode"]
                 if item is None:
                     break
                 self.events.put(("sample", (generation, item)))
@@ -95,6 +122,16 @@ class Session:
         if question and focus and scope is not None:
             scope = focus
         context = self.archive.recall(question, scope)
+        self.review_series = options.get("series_context", "")
+        if options.get("notes_only"):
+            notes = self.archive.store.series_notes(self.review_series)
+            if not notes:
+                raise ValueError(
+                    "No prior reviews found for this series. Review an episode first."
+                )
+            context = notes
+            row = notes[-1]
+            focus = None
         if not row and focus:
             latest = self.archive.store.timeline(1, session_id=focus)
             if latest:
@@ -128,6 +165,13 @@ class Session:
                     x["id"]: x for x in dialogue + context if x["kind"] != "context"
                 }.values()
             )[:10]
+        if options.get("series_context"):
+            notes = self.archive.store.series_notes(options["series_context"], key)
+            context = list(
+                {
+                    x["id"]: x for x in [*notes, *context] if x["id"] != row["id"]
+                }.values()
+            )[:10]
         if key:
             # No future observations or answers in an earlier scene review.
             context = [x for x in context if x["id"] < key]
@@ -148,24 +192,10 @@ class Session:
 
         def run():
             try:
-                frames = []
-                for episode, (session, keys) in enumerate(selection, 1):
-                    for i in keys:
-                        if generation != self.generation:
-                            return
-                        f = self.archive.store.get(i)
-                        if (
-                            not f
-                            or f["session_id"] != session
-                            or not self.archive.frame(f)
-                        ):
-                            raise ProviderError(
-                                f"Frame #{i} unavailable. Review stopped."
-                            )
-                        frames.append(dict(f, _episode=episode))
+                frames = FrameSequence(self.archive, selection)
                 if frames and len(frames) <= 10:
-                    row["_frames"] = frames
-                    row["image_path"] = frames[-1]["image_path"]
+                    row["_frames"] = frames[:]
+                    row["image_path"] = row["_frames"][-1]["image_path"]
 
                 def checkpoint(group, text):
                     self.events.put(

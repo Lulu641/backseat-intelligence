@@ -47,6 +47,30 @@ def request_count(count):
     return total
 
 
+def estimate(count, requests=None, hosted=True):
+    """Planning range, not a provider price or latency guarantee."""
+    requests = request_count(count) if requests is None else requests
+
+    def duration(s):
+        if s < 60:
+            return f"{s}s"
+        if s < 3600:
+            return f"{s / 60:.1f} min"
+        return f"{s / 3600:.1f} h"
+
+    cost = (
+        "Uses your ChatGPT allowance. No API key or separate API billing. "
+        "Remaining quota and provider pricing are unavailable."
+        if hosted
+        else "Uses the selected local model and this computer's resources."
+    )
+    return (
+        f"{count:,} frames · {requests:,} planned request(s)\n"
+        f"Allow roughly {duration(requests * 10)} to {duration(requests * 60)} "
+        "(assuming 10–60 seconds per call, plus local processing).\n" + cost
+    )
+
+
 def review(backend, row, context, first, frames, active, progress, checkpoint=None):
     total = request_count(len(frames))
     sent = 0
@@ -71,7 +95,7 @@ def review(backend, row, context, first, frames, active, progress, checkpoint=No
             images = sheets(group, Path(tmp))
             detail = (
                 "Each grid shows consecutive frames left to right, top to bottom. "
-                "Read the episode, ID and time beneath each tile. Ignore blank tiles. "
+                "Read the episode, ID and time beneath each tile. IDs are archive references, not sequential frame numbers. Gaps can be audio or other records. Ignore blank tiles. "
                 if len(group) > 10
                 else ""
             )
@@ -84,7 +108,8 @@ def review(backend, row, context, first, frames, active, progress, checkpoint=No
                 "uncertainty and frame references relevant to the question. "
                 + question,
             )
-            text = ask(part, context[:2])
+            earlier = notes[-1:] if notes else []
+            text = ask(part, context[:8] + earlier)
         if total == 1:
             return text
         if checkpoint:

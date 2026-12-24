@@ -11,18 +11,25 @@ class Viewer:
         self.win = w = tk.Toplevel(app.root)
         w.title("Frame viewer")
         w.geometry("930x640")
-        w.minsize(660, 420)
+        w.minsize(800, 420)
         w.configure(bg="#111a2c")
         self.sessions = app.db.sessions()
+        top = ttk.Frame(w)
+        top.pack(fill="x", padx=12, pady=10)
+        ttk.Button(top, text="Go", command=self.jump, width=5).pack(side="right")
+        self.position = ttk.Entry(top, width=10)
+        self.position.pack(side="right", padx=4)
+        self.position.bind("<Return>", self.jump)
+        ttk.Label(top, text="Frame or #ID").pack(side="right", padx=5)
         self.choice = ttk.Combobox(
-            w,
+            top,
             state="readonly",
             values=[
-                f"{s['series'] or 'Unfiled'}   /   {s['started'][:19]}    {s['source']}"
+                f"{s['series'] or 'Unfiled'}   /   {s['episode'] or s['source']}    {s['started'][:19]}"
                 for s in self.sessions
             ],
         )
-        self.choice.pack(fill="x", padx=14, pady=10)
+        self.choice.pack(fill="x", expand=True, side="left")
         self.choice.bind("<<ComboboxSelected>>", self.load)
         self.caption = tk.Label(w, bg="#111a2c", fg="white", font=("Segoe UI", 11))
         self.caption.pack(side="bottom", pady=6)
@@ -37,6 +44,7 @@ class Viewer:
             ("Set end", lambda: self.mark(self.end)),
             ("Ask on range", self.ask),
             ("Review episode", self.review),
+            ("Game study", self.study),
         ]:
             ttk.Button(controls, text=text, command=action).pack(
                 side="left", padx=4, pady=8
@@ -80,6 +88,40 @@ class Viewer:
         self.slider.set(1)
         self.show()
 
+    def jump(self, event=None):
+        value = self.position.get().strip()
+        try:
+            n = (
+                self.ids.index(int(value[1:])) + 1
+                if value.startswith("#")
+                else int(value)
+            )
+            if not 1 <= n <= len(self.ids):
+                raise ValueError
+        except ValueError:
+            self.caption.config(
+                text="Choose a frame number or archive #ID from this episode."
+            )
+            return
+        self.slider.set(n)
+        self.display.focus_set()
+        self.show()
+
+    def study(self):
+        if not self.ids or not self.app.ready():
+            return
+        if not self.app.settings["images"].get():
+            self.caption.config(
+                text="Enable Attach frames in Settings for a visual study."
+            )
+            return
+        self.ask()
+        self.app.request(
+            "Study the selected sequence as research for an original game. Make a chronological table of visual cues, "
+            "actions and feedback with frame IDs and measured intervals when supported. Distinguish observed behavior from inferred inputs. "
+            "Propose original mechanics, timing experiments and tests. Avoid copying characters or art."
+        )
+
     def step(self, delta):
         self.slider.set(self.slider.get() + delta)
         self.show()
@@ -114,6 +156,7 @@ class Viewer:
             return
         a, b = sorted((self.start.get(), self.end.get()))
         self.app.s.session = self.session
+        self.app.series.set(self.sessions[self.choice.current()]["series"] or "")
         self.app.range_ids = self.ids[a - 1 : b] if not whole else self.ids
         self.app.mode.set("Range")
         self.app.show("Companion")

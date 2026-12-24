@@ -219,6 +219,7 @@ class MemoryStore:
         layer: str | None = None,
         source: str = "reflection",
         question: str = "",
+        review_series: str = "",
     ) -> int:
         """Store explicit interpretations with evidence, distinct from observations."""
         if kind not in {"reflection", "concept", "hypothesis", "prediction"}:
@@ -231,6 +232,7 @@ class MemoryStore:
                 text=text,
                 layer=chosen_layer,
                 question=question,
+                review_series=review_series,
                 kind=kind,
                 source=source,
                 confidence=confidence,
@@ -295,12 +297,47 @@ class MemoryStore:
                 dict(r)
                 for r in self._db.execute(
                     "SELECT session_id,min(id) AS first_id,min(timestamp) AS started, min(source) AS source, "
-                    "max(json_extract(payload,'$.series')) AS series FROM memories WHERE "
+                    "max(json_extract(payload,'$.series')) AS series, max(json_extract(payload,'$.episode')) AS episode FROM memories WHERE "
                     + where
                     + " GROUP BY session_id ORDER BY first_id",
                     params,
                 )
             ]
+
+    def series_notes(self, series, before=None, limit=6):
+        """Most recent saved answer per episode, only within the selected chronology."""
+        if not series:
+            return []
+        result = []
+        for index, item in enumerate(self.sessions(series), 1):
+            if before and item["first_id"] >= before:
+                break
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT * FROM memories WHERE session_id=? AND kind='reflection' "
+                    "AND id<? ORDER BY id DESC LIMIT 1",
+                    (item["session_id"], before or 2**63 - 1),
+                ).fetchone()
+                if row:
+                    note = self._row(row)
+                    note["text"] = (
+                        f"Episode {index} prior interpretation (unverified): "
+                        + note["text"][:1000]
+                    )
+                    result.append(note)
+        with self._lock:
+            latest = self._db.execute(
+                "SELECT * FROM memories WHERE kind='reflection' "
+                "AND json_extract(payload,'$.review_series')=? AND id<? ORDER BY id DESC LIMIT 1",
+                (series, before or 2**63 - 1),
+            ).fetchone()
+            if latest and not any(r["id"] == latest["id"] for r in result):
+                note = self._row(latest)
+                note["text"] = (
+                    "Prior series interpretation (unverified): " + note["text"][:1200]
+                )
+                result.append(note)
+        return result[-limit:]
 
     def visual_ids(self, session, through=None):
         with self._lock:

@@ -116,7 +116,8 @@ def stream_window(screen, settings, gate):
     from windows_capture import WindowsCapture
     from PIL import Image
     from .sequence import space
-    import threading, queue
+    import threading
+    import queue
 
     active = settings["_live_ok"]
     start = time.monotonic()
